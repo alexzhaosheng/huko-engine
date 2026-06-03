@@ -95,6 +95,11 @@ import {
 } from "./task/tools/best-practices-provider.js";
 import { defaultBestPracticesProvider } from "./task/tools/best-practices-built-in.js";
 import { registerFoundationalTools } from "./task/tools/foundational.js";
+import {
+  setHostPreCallGate,
+  type HostGateDecision,
+  type HostPreCallGate,
+} from "./task/tools/host-pre-call-gate.js";
 
 // ─── Provider ───────────────────────────────────────────────────────────────
 
@@ -155,6 +160,29 @@ export type HukoEngineHostHooks = {
    *     opt out of best-practices entirely.
    */
   bestPracticesProvider?: BestPracticesProvider | null;
+  /**
+   * Optional pre-call gate the host wires in to veto a tool call
+   * based on cross-tool / session-aware rules the safety policy
+   * can't model (sequential workflow gates, custom rate limits,
+   * stateful permission checks, etc.).
+   *
+   * Runs AFTER the safety policy gate — so `dangerLevel` checks
+   * still fire first — and BEFORE the tool handler. Returning
+   * `{ allow: false, reason }` short-circuits the call: the engine
+   * persists a synthetic `tool_result` whose content is `reason`,
+   * skips the handler, and counts the attempt against the
+   * tool-call budget. The LLM sees the reason on its next turn
+   * and can act on it.
+   *
+   * Errors thrown inside the gate are caught and treated as a
+   * deny with the error message as the reason — a buggy host
+   * hook can't crash the task loop.
+   *
+   * Pass `null` to clear an installed gate (parity with the
+   * other `*Provider` slots above). Omit to leave the existing
+   * gate untouched.
+   */
+  beforeToolCall?: HostPreCallGate | null;
 };
 
 export type HukoEngineOptions = {
@@ -463,6 +491,9 @@ export class HukoEngine implements EngineHandle {
     }
     if (hooks.bestPracticesProvider !== undefined) {
       setBestPracticesProvider(hooks.bestPracticesProvider);
+    }
+    if (hooks.beforeToolCall !== undefined) {
+      setHostPreCallGate(hooks.beforeToolCall);
     }
   }
 

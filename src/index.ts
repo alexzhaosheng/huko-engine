@@ -323,6 +323,11 @@ export {
 
 export type { BestPracticesProvider } from "./task/tools/best-practices-provider.js";
 
+export type {
+  HostPreCallGate,
+  HostGateDecision,
+} from "./task/tools/host-pre-call-gate.js";
+
 // ─── Foundational tools (per-instance registration) ─────────────────────────
 
 /**

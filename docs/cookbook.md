@@ -231,6 +231,53 @@ Combine with the bundled `defaultBestPracticesProvider` by wrapping it.
 
 ---
 
+## Veto tool calls from the host (cross-tool / stateful gates)
+
+The safety policy gate handles rule-based denies (pattern + dangerLevel,
+evaluated per call). When the host needs a **stateful** or **cross-tool**
+rule the policy can't model — "you must run `checklist(ship)` before
+`message(type=result)`", "rate-limit `bash` per session", "block writes
+when the app is in read-only review mode" — wire `beforeToolCall`:
+
+```ts
+import { createHukoEngine, type HostPreCallGate } from "@alexzhaosheng/huko-engine";
+
+// One Map keyed by sessionId tracks "has the host's checklist been
+// satisfied since the last write?". The write tool calls markDirty;
+// the checklist tool calls markClean on a passing run.
+const dirty = new Map<number, boolean>();
+
+const beforeToolCall: HostPreCallGate = (call) => {
+  if (call.name !== "message") return { allow: true };
+  if (call.args["type"] !== "result") return { allow: true };
+  if (dirty.get(call.sessionId) === true) {
+    return {
+      allow: false,
+      reason:
+        "Run checklist(ship) before delivering a result; there have " +
+        "been writes since your last ship check.",
+    };
+  }
+  return { allow: true };
+};
+
+const engine = await createHukoEngine({
+  persistence,
+  hostHooks: { beforeToolCall },
+});
+```
+
+The gate runs AFTER the safety policy gate, so `dangerLevel` checks still
+fire first. When it returns `{ allow: false, reason }`, the engine
+persists a synthetic `tool_result` whose content is `reason`, skips the
+handler, and counts the attempt against the tool-call budget — the LLM
+sees the reason on the next turn and can act on it.
+
+Errors thrown inside the gate are caught and treated as a deny with the
+error message as the reason; a buggy host hook can't crash the task loop.
+
+---
+
 ## Run on a schedule
 
 For cron-fired headless agents — same agent, repeated invocations,
