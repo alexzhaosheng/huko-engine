@@ -32,6 +32,7 @@ import {
 } from "../tools/registry.js";
 import { evaluatePolicy, type PolicyDecision } from "../../safety/policy.js";
 import { invokeSafetyRulePersister } from "../../safety/rule-persister.js";
+import { invokeHostPreCallGate } from "../tools/host-pre-call-gate.js";
 import { getEngineConfig } from "../../config/state.js";
 
 // ─── Result type ──────────────────────────────────────────────────────────────
@@ -123,6 +124,26 @@ export async function executeAndPersist(
     );
     ctx.toolCallCount += 1;
     return { kind: "error", entryId, error: refusal.error };
+  }
+
+  // ── Host pre-call gate ────────────────────────────────────────────────
+  // Runs AFTER safety policy (so `dangerLevel` still wins) and BEFORE the
+  // handler. Lets the host enforce cross-tool / session-aware rules that
+  // don't fit the rule-based policy — e.g. "must run checklist(X) before
+  // message(type=result)" or stateful rate limits. The placeholder-form
+  // args go to the gate so a host inspecting `args` never sees raw
+  // secrets; that matches what the safety policy already does.
+  const hostRefusal = await applyHostGate(ctx, coercedCall);
+  if (hostRefusal !== null) {
+    const entryId = await persistResult(
+      ctx,
+      coercedCall,
+      hostRefusal.reason,
+      "host_gate_denied",
+      { hostGate: { reason: hostRefusal.reason } },
+    );
+    ctx.toolCallCount += 1;
+    return { kind: "error", entryId, error: "host_gate_denied" };
   }
 
   let outcome: Normalised;
@@ -259,6 +280,33 @@ function normaliseHandlerOutput(
     return n;
   }
   return { result: String(out), error: null };
+}
+
+// ─── Internal: host pre-call gate ────────────────────────────────────────────
+
+/**
+ * Thin wrapper over the host-installed gate (see
+ * `task/tools/host-pre-call-gate.ts`). Returns `null` when the gate
+ * allows (or no gate is installed); a `{ reason }` envelope when it
+ * denies. The inner helper catches host-thrown errors and turns them
+ * into a refusal with the error message — a buggy host hook becomes
+ * one failed call, not a task-loop crash.
+ *
+ * The args passed to the gate are the PLACEHOLDER form (`coercedCall`),
+ * matching what the safety policy gate uses — hosts that inspect
+ * `args` for inspection / logging never see raw secrets.
+ */
+async function applyHostGate(
+  ctx: TaskContext,
+  call: ToolCall,
+): Promise<{ reason: string } | null> {
+  const decision = await invokeHostPreCallGate({
+    name: call.name,
+    args: call.arguments,
+    sessionId: ctx.sessionId,
+    taskId: ctx.taskId,
+  });
+  return decision.allow ? null : { reason: decision.reason };
 }
 
 // ─── Internal: safety policy gate ────────────────────────────────────────────
